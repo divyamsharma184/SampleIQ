@@ -21,6 +21,8 @@ interface ResolvedTrack {
 }
 
 const trackCache = new Map<string, ResolvedTrack | null>();
+const searchCache = new Map<string, ResolvedTrack[]>();
+const breakdownCache = new Map<string, Record<string, unknown>>();
 
 function isAllowedAppleAudioHost(urlStr: string): boolean {
   try {
@@ -57,7 +59,7 @@ async function resolveRealTrack(
   }
 
   try {
-    const url = `https://itunes.apple.com/search?media=music&entity=song&limit=10&term=${encodeURIComponent(query)}`;
+    const url = `https://itunes.apple.com/search?country=US&media=music&entity=song&limit=10&term=${encodeURIComponent(query)}`;
     const response = await fetch(url, {
       headers: { Accept: 'application/json' },
     });
@@ -144,6 +146,139 @@ async function resolveRealTrack(
     console.error('[resolveRealTrack] error:', err);
     return null;
   }
+}
+
+async function searchRealTracks(query: string, limit = 6): Promise<ResolvedTrack[]> {
+  const normalized = query.trim().toLowerCase();
+  if (normalized.length < 2) return [];
+  const cacheKey = `${normalized}|${limit}`;
+  const cached = searchCache.get(cacheKey);
+  if (cached) return cached;
+
+  try {
+    const url = `https://itunes.apple.com/search?country=US&media=music&entity=song&limit=16&term=${encodeURIComponent(query.trim())}`;
+    const response = await fetch(url, {
+      headers: { Accept: 'application/json' },
+    });
+    if (!response.ok) return [];
+
+    const data = (await response.json()) as {
+      results?: Array<{
+        trackName?: string;
+        artistName?: string;
+        collectionName?: string;
+        releaseDate?: string;
+        previewUrl?: string;
+        artworkUrl100?: string;
+      }>;
+    };
+
+    const rawResults = (data.results ?? []).filter((r) => Boolean(r.previewUrl && r.trackName));
+    const words = normalized.split(/\s+/).filter((w) => w.length > 1);
+    const wantsInstrumental = normalized.includes('instrumental');
+
+    const scored = rawResults
+      .map((r, idx) => {
+        const t = (r.trackName || '').toLowerCase();
+        const a = (r.artistName || '').toLowerCase();
+        const col = (r.collectionName || '').toLowerCase();
+        // Preserve a gentle baseline from iTunes relevance order
+        let score = Math.max(0, 14 - idx);
+
+        let artistWordMatches = 0;
+        let titleWordMatches = 0;
+        for (const w of words) {
+          if (a.includes(w)) {
+            score += 18;
+            artistWordMatches += 1;
+          }
+          if (t.includes(w)) {
+            score += 10;
+            titleWordMatches += 1;
+          }
+        }
+        if (artistWordMatches > 0 && titleWordMatches > 0) {
+          score += 24;
+        }
+        if (/\([^)]*-\s*[^)]*\)/.test(t) && artistWordMatches === 0) {
+          score -= 35;
+        }
+        if (/(karaoke|tribute|lullaby|8-bit|ringtone|in the style of|made famous|sample of|cover\b|string quartet)/i.test(`${t} ${a} ${col}`)) {
+          score -= 120;
+        }
+        if (!wantsInstrumental && /\binstrumental\b/i.test(t)) {
+          score -= 35;
+        }
+        if (/\b(sped up|slowed|nightcore|live)\b/i.test(t) && !normalized.includes('sped') && !normalized.includes('slowed') && !normalized.includes('live')) {
+          score -= 24;
+        }
+        return { r, score };
+      })
+      .filter((item) => item.score > -50)
+      .sort((x, y) => y.score - x.score);
+
+    const seen = new Set<string>();
+    const tracks: ResolvedTrack[] = [];
+
+    for (const { r } of scored) {
+      if (!r.previewUrl || !r.trackName) continue;
+      const dedupeKey = `${r.trackName.toLowerCase().trim()}|${(r.artistName || '').toLowerCase().trim()}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+
+      const rawArtworkUrl = (r.artworkUrl100 || '').replace(/100x100bb/g, '600x600bb');
+      tracks.push({
+        trackName: r.trackName,
+        artistName: r.artistName || '',
+        albumName: r.collectionName || '',
+        releaseYear: r.releaseDate ? r.releaseDate.slice(0, 4) : '',
+        rawPreviewUrl: r.previewUrl,
+        rawArtworkUrl,
+        previewUrl: `/api/audio-proxy?url=${encodeURIComponent(r.previewUrl)}`,
+        artworkUrl: rawArtworkUrl
+          ? `/api/image-proxy?url=${encodeURIComponent(rawArtworkUrl)}`
+          : '',
+      });
+      if (tracks.length >= limit) break;
+    }
+
+    if (searchCache.size >= 200) {
+      const oldestKey = searchCache.keys().next().value;
+      if (oldestKey) searchCache.delete(oldestKey);
+    }
+    searchCache.set(cacheKey, tracks);
+    return tracks;
+  } catch (err) {
+    console.error('[searchRealTracks] error:', err);
+    return [];
+  }
+}
+
+function sanitizeProxiedTrack(input: unknown): ResolvedTrack | null {
+  if (!input || typeof input !== 'object') return null;
+  const obj = input as Record<string, unknown>;
+  const trackName = typeof obj.trackName === 'string' ? obj.trackName.trim().slice(0, 140) : '';
+  const artistName = typeof obj.artistName === 'string' ? obj.artistName.trim().slice(0, 140) : '';
+  const albumName = typeof obj.albumName === 'string' ? obj.albumName.trim().slice(0, 140) : '';
+  const releaseYear = typeof obj.releaseYear === 'string' ? obj.releaseYear.trim().slice(0, 8) : '';
+  const rawPreviewUrl = typeof obj.rawPreviewUrl === 'string' ? obj.rawPreviewUrl.trim() : '';
+  const rawArtworkUrl = typeof obj.rawArtworkUrl === 'string' ? obj.rawArtworkUrl.trim() : '';
+
+  if (!trackName) return null;
+
+  const validPreview = isAllowedAppleAudioHost(rawPreviewUrl) ? rawPreviewUrl : '';
+  const validArtwork = isAllowedAppleImageHost(rawArtworkUrl) ? rawArtworkUrl : '';
+
+  return {
+    trackName,
+    artistName,
+    albumName,
+    releaseYear,
+    rawPreviewUrl: validPreview,
+    rawArtworkUrl: validArtwork,
+    previewUrl: validPreview ? `/api/audio-proxy?url=${encodeURIComponent(validPreview)}` : '',
+    artworkUrl: validArtwork ? `/api/image-proxy?url=${encodeURIComponent(validArtwork)}` : '',
+  };
 }
 
 function getAiClient() {
@@ -293,7 +428,12 @@ function clamp(val: number, min: number, max: number): number {
 
 async function buildBreakdownFromAi(
   raw: Record<string, unknown>,
-  sources: Array<{ url: string; title?: string }>
+  sources: Array<{ url: string; title?: string }>,
+  preResolved?: {
+    record?: ResolvedTrack | null;
+    samples?: Array<ResolvedTrack | null>;
+    idPrefix?: string;
+  }
 ) {
   const title = String(raw.title || 'Untitled Track').trim();
   const artist = String(raw.artist || 'Unknown Artist').trim();
@@ -323,10 +463,15 @@ async function buildBreakdownFromAi(
           },
         ];
 
-  // Resolve REAL iTunes audio previews + 600x600 artwork in parallel!
+  // Resolve REAL iTunes audio previews + 600x600 artwork in parallel (or use pre-selected tracks)
   const [resolvedRecord, ...resolvedSamples] = await Promise.all([
-    resolveRealTrack(`${artist} ${title}`, artist, title),
-    ...rawSamples.slice(0, 3).map((s: unknown) => {
+    preResolved?.record !== undefined
+      ? Promise.resolve(preResolved.record)
+      : resolveRealTrack(`${artist} ${title}`, artist, title),
+    ...rawSamples.slice(0, 3).map((s: unknown, idx: number) => {
+      if (preResolved?.samples && preResolved.samples[idx] !== undefined) {
+        return Promise.resolve(preResolved.samples[idx]);
+      }
       const obj = (s && typeof s === 'object' ? s : {}) as Record<string, unknown>;
       const sTitle = String(obj.title || '').trim();
       const sArtist = String(obj.artist || '').trim();
@@ -704,7 +849,7 @@ async function buildBreakdownFromAi(
   void s1;
 
   return {
-    id: `ai-${Date.now()}-${seedBase}`,
+    id: `${preResolved?.idPrefix || 'ai'}-${Date.now()}-${seedBase}`,
     title,
     artist,
     album,
@@ -731,6 +876,16 @@ async function startServer() {
     res.json({ status: 'ok' });
   });
 
+  // Multi-result track search for Direct Song + Sample Builder (free iTunes catalog, zero AI quota)
+  app.get('/api/track/search', async (req, res) => {
+    const term = typeof req.query.term === 'string' ? req.query.term.trim() : '';
+    if (term.length < 2) {
+      return res.json({ tracks: [] });
+    }
+    const tracks = await searchRealTracks(term, 6);
+    return res.json({ tracks });
+  });
+
   // Resolve real studio preview audio + 600x600 album art via iTunes Search API
   app.get('/api/track/resolve', async (req, res) => {
     const term = typeof req.query.term === 'string' ? req.query.term.trim() : '';
@@ -744,6 +899,155 @@ async function startServer() {
       return res.status(404).json({ error: 'No matching audio preview found' });
     }
     return res.json({ track: resolved });
+  });
+
+  // Direct Song + Sample Deck Builder (uses real studio previews + real Web Audio DSP, zero Gemini API calls)
+  app.post('/api/breakdown/manual', async (req, res) => {
+    try {
+      const songInput = sanitizeProxiedTrack(req.body?.song);
+      const sampleInput = sanitizeProxiedTrack(req.body?.sample);
+
+      if (!songInput || !sampleInput) {
+        return res.status(400).json({
+          error: 'Please select both a released song and an original sample track.',
+        });
+      }
+
+      const [resolvedSong, resolvedSample] = await Promise.all([
+        songInput.previewUrl
+          ? Promise.resolve(songInput)
+          : resolveRealTrack(`${songInput.artistName} ${songInput.trackName}`, songInput.artistName, songInput.trackName),
+        sampleInput.previewUrl
+          ? Promise.resolve(sampleInput)
+          : resolveRealTrack(`${sampleInput.artistName} ${sampleInput.trackName}`, sampleInput.artistName, sampleInput.trackName),
+      ]);
+
+      const finalSong = resolvedSong || songInput;
+      const finalSample = resolvedSample || sampleInput;
+
+      const bpm = clamp(Math.round(Number(req.body?.bpm) || 96), 60, 190);
+      const pitchSemitones = clamp(
+        Math.round((Number(req.body?.pitchSemitones) || 0) * 10) / 10,
+        -12,
+        12
+      );
+      const reverseSample = Boolean(req.body?.reverseSample);
+      const producer =
+        typeof req.body?.producer === 'string' && req.body.producer.trim()
+          ? req.body.producer.trim().slice(0, 100)
+          : finalSong.artistName || 'Producer';
+      const key =
+        typeof req.body?.key === 'string' && req.body.key.trim()
+          ? req.body.key.trim().slice(0, 32)
+          : 'Original key';
+      const notes =
+        typeof req.body?.notes === 'string' ? req.body.notes.trim().slice(0, 260) : '';
+
+      const pitchRate = Math.pow(2, pitchSemitones / 12);
+      const origA = 3.2;
+      const procA = Number(clamp(origA / pitchRate, 1.0, 10.0).toFixed(2));
+      const origB = 1.6;
+      const procB = Number(clamp(origB / pitchRate, 0.8, 8.0).toFixed(2));
+      const origC = 5.4;
+      const procC = Number(clamp(origC / pitchRate, 1.4, 12.0).toFixed(2));
+
+      const pitchLabel = `${pitchSemitones > 0 ? '+' : ''}${pitchSemitones} semitones${reverseSample ? ' · Reversed' : ''}`;
+      const pitchHeadline = reverseSample
+        ? pitchSemitones === 0
+          ? 'Flipped backward on tape'
+          : `Reversed & ${pitchSemitones > 0 ? 'pitched up' : 'pitched down'}`
+        : pitchSemitones > 0
+          ? `Pitched up +${pitchSemitones} st`
+          : pitchSemitones < 0
+            ? `Pitched down ${pitchSemitones} st`
+            : 'Original pitch, chopped to grid';
+
+      const summary = notes
+        ? notes
+        : `${finalSong.artistName}'s "${finalSong.trackName}" builds its groove by flipping "${finalSample.trackName}" by ${finalSample.artistName}${reverseSample ? ' in reverse' : ''}${pitchSemitones !== 0 ? ` at ${pitchSemitones > 0 ? '+' : ''}${pitchSemitones} semitones` : ''} at ${bpm} BPM.`;
+
+      const breakdown = await buildBreakdownFromAi(
+        {
+          title: finalSong.trackName,
+          artist: finalSong.artistName || 'Artist',
+          album: finalSong.albumName || 'Single',
+          year: finalSong.releaseYear || '2024',
+          producer,
+          bpm,
+          key,
+          genre: 'Sample Flip',
+          summary,
+          reverseSample,
+          samples: [
+            {
+              title: finalSample.trackName,
+              artist: finalSample.artistName || 'Original Artist',
+              album: finalSample.albumName || 'LP',
+              year: finalSample.releaseYear || 'Classic',
+              howUsed: notes || `Primary chopped source (${pitchLabel})`,
+              pitchShiftLabel: pitchLabel,
+            },
+          ],
+          cuts: [
+            {
+              cutId: 'A',
+              cutName: 'Main motif',
+              sampleIndex: 0,
+              timestampRange: '0:02.0 - 0:07.0',
+              startSec: 2,
+              endSec: 7,
+              originalDurationSec: origA,
+              processedDurationSec: procA,
+              pitchSemitones,
+              pitchHeadline,
+              pitchSubtitle: `Compare the raw "${finalSample.trackName}" audio against the ${pitchLabel.toLowerCase()} flip.`,
+            },
+            {
+              cutId: 'B',
+              cutName: 'Chord / accent chop',
+              sampleIndex: 0,
+              timestampRange: '0:08.5 - 0:12.0',
+              startSec: 8.5,
+              endSec: 12,
+              originalDurationSec: origB,
+              processedDurationSec: procB,
+              pitchSemitones,
+              pitchHeadline: 'Tight rhythmic stab',
+              pitchSubtitle: 'Triggered on the back half of the 4-bar phrase for bounce.',
+            },
+            {
+              cutId: 'C',
+              cutName: 'Hook phrase',
+              sampleIndex: 0,
+              timestampRange: '0:14.0 - 0:20.0',
+              startSec: 14,
+              endSec: 20,
+              originalDurationSec: origC,
+              processedDurationSec: procC,
+              pitchSemitones,
+              pitchHeadline: 'Extended loop',
+              pitchSubtitle: 'Hear the full four-bar phrase vs. a tighter one-bar verse chop.',
+            },
+          ],
+          recordingAnnotationA: `Listen for "${finalSample.trackName}" inside the opening groove.`,
+          recordingAnnotationB: `Then hear how the chopped motif locks into ${bpm} BPM.`,
+          pitchCurveStart: pitchSemitones,
+          pitchCurveEnd: clamp(pitchSemitones + (pitchSemitones >= 0 ? 2 : -2), -12, 12),
+        },
+        [],
+        {
+          record: finalSong,
+          samples: [finalSample],
+          idPrefix: 'direct',
+        }
+      );
+
+      return res.json({ breakdown });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Unexpected server error';
+      console.error('[POST /api/breakdown/manual] Error:', message);
+      return res.status(500).json({ error: `Could not build deck: ${message}` });
+    }
   });
 
   // Securely stream real Apple/iTunes M4A preview audio for Web Audio decodeAudioData (avoids browser CORS)
@@ -804,25 +1108,53 @@ async function startServer() {
         });
       }
 
+      // Return cached breakdown immediately so repeat searches consume zero Gemini quota
+      const cacheKey = `${query.toLowerCase()}|${notes.toLowerCase()}`;
+      const cachedBreakdown = breakdownCache.get(cacheKey);
+      if (cachedBreakdown) {
+        return res.json({ breakdown: cachedBreakdown, cached: true });
+      }
+
       const ai = getAiClient();
       if (!ai) {
         return res.status(500).json({
+          code: 'MISSING_API_KEY',
           error:
-            'GEMINI_API_KEY is not configured. Please check your API key in Settings > Secrets.',
+            'GEMINI_API_KEY is not configured. Add an API key in Settings > Secrets, or use Direct Builder with no AI limit.',
         });
       }
 
       const prompt = notes
-        ? `Break down the song: "${query}". Additional focus: "${notes}". Search for its verified original sample(s), producer, BPM, musical key, whether the sample is reversed, sample timestamps, pitch shift, time-stretch, and chop pattern, and return the JSON breakdown.`
-        : `Break down the song: "${query}". Search for its verified original sample(s), producer, BPM, musical key, whether the sample is reversed, sample timestamps, pitch shift, time-stretch, and chop pattern, and return the JSON breakdown.`;
+        ? `Break down the song: "${query}". Additional focus: "${notes}". Return its verified original sample(s), producer, BPM, musical key, whether the sample is reversed, sample timestamps, pitch shift, time-stretch, and chop pattern as JSON.`
+        : `Break down the song: "${query}". Return its verified original sample(s), producer, BPM, musical key, whether the sample is reversed, sample timestamps, pitch shift, time-stretch, and chop pattern as JSON.`;
 
-      const interaction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        input: prompt,
-        system_instruction: BREAKDOWN_SYSTEM_INSTRUCTION,
-        tools: [{ type: 'google_search' }],
-        store: false,
-      });
+      let interaction;
+      try {
+        // Low thinking level cuts token burn while keeping Google Search grounding accurate
+        interaction = await ai.interactions.create({
+          model: 'gemini-4-hydrogen',
+          input: prompt,
+          system_instruction: BREAKDOWN_SYSTEM_INSTRUCTION,
+          tools: [{ type: 'google_search' }],
+          generation_config: { thinking_level: 'low' },
+          store: false,
+        });
+      } catch (primaryErr: unknown) {
+        const primaryMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+        const isQuotaErr =
+          primaryMsg.includes('RESOURCE_EXHAUSTED') || primaryMsg.includes('429');
+        if (!isQuotaErr) {
+          throw primaryErr;
+        }
+        // Fallback once to lighter model without google_search (separate rate-limit bucket)
+        interaction = await ai.interactions.create({
+          model: 'gemini-3.5-flash-lite',
+          input: prompt,
+          system_instruction: BREAKDOWN_SYSTEM_INSTRUCTION,
+          generation_config: { thinking_level: 'minimal' },
+          store: false,
+        });
+      }
 
       const rawText = interaction.output_text?.trim();
       if (!rawText) {
@@ -849,6 +1181,12 @@ async function startServer() {
       const parsed = extractJsonObject(rawText);
       const breakdown = await buildBreakdownFromAi(parsed, Array.from(sourcesMap.values()));
 
+      if (breakdownCache.size >= 80) {
+        const oldestKey = breakdownCache.keys().next().value;
+        if (oldestKey) breakdownCache.delete(oldestKey);
+      }
+      breakdownCache.set(cacheKey, breakdown as unknown as Record<string, unknown>);
+
       return res.json({ breakdown });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Unexpected server error';
@@ -860,12 +1198,15 @@ async function startServer() {
         message.includes('403')
       ) {
         return res.status(403).json({
+          code: 'API_KEY_INVALID',
           error: 'Gemini API key error. Please verify your API key in Settings > Secrets.',
         });
       }
       if (message.includes('RESOURCE_EXHAUSTED') || message.includes('429')) {
         return res.status(429).json({
-          error: 'Rate limit reached on Gemini API. Please wait a moment and try again.',
+          code: 'QUOTA_EXHAUSTED',
+          error:
+            'Your Gemini API key has hit its free-tier rate/quota limit. Use Direct Builder (zero API limits) to add any song + sample right now, or switch to a billing-enabled key in Settings > Secrets.',
         });
       }
 
