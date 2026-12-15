@@ -598,7 +598,7 @@ export default function App() {
             onClick={() => setView('archive')}
             className="font-display text-lg font-extrabold tracking-tight text-[#141312] whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Cut Sheet
+            SampleIQ
           </button>
 
           <nav
@@ -958,7 +958,7 @@ export default function App() {
 
       <footer className="border-t border-[#E2DDD2] mt-12">
         <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-5 flex flex-wrap items-center justify-between gap-4 text-xs text-[#6C675E]">
-          <span>Cut Sheet — Interactive Song &amp; Sample Anatomy</span>
+          <span>SampleIQ — Interactive Song &amp; Sample Anatomy</span>
           <div className="flex items-center gap-5">
             <button
               type="button"

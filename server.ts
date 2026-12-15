@@ -157,7 +157,7 @@ function getAiClient() {
   });
 }
 
-const BREAKDOWN_SYSTEM_INSTRUCTION = `You are a musicologist and audio production analyst for "Cut Sheet", an editorial song-breakdown publication.
+const BREAKDOWN_SYSTEM_INSTRUCTION = `You are a musicologist and audio production analyst for "SampleIQ", an editorial song-breakdown publication.
 Given a song title and artist (and optional focus notes), use Google Search to verify REAL, factual sample credits, original release year, album, producer, BPM, musical key, whether the sample is reversed, and how the sample was chopped, pitched (in semitones), time-stretched, looped, and layered with drums/bass.
 
 Never invent fake sample credits. If the song samples one or more real recordings, return the exact original song title and original artist so we can fetch their real studio audio preview and real album artwork.
@@ -891,7 +891,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Cut Sheet server running on http://0.0.0.0:${PORT}`);
+    console.log(`SampleIQ server running on http://0.0.0.0:${PORT}`);
   });
 }
 

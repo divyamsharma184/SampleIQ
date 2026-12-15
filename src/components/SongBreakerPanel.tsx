@@ -63,7 +63,7 @@ export const SongBreakerPanel: React.FC<SongBreakerPanelProps> = ({
         <p className="mt-2.5 text-base text-[#5C5850] max-w-2xl leading-relaxed">
           Enter a song and artist to research its real original sample(s), producer credits, BPM,
           pitch transposition, chop structure, and drum arrangement—then explore it as an
-          interactive Cut Sheet deck.
+          interactive SampleIQ deck.
         </p>
       </div>
 
@@ -136,7 +136,7 @@ export const SongBreakerPanel: React.FC<SongBreakerPanelProps> = ({
             ) : (
               <>
                 <Disc3 className="w-4 h-4" />
-                <span>Generate Cut Sheet</span>
+                <span>Generate SampleIQ Deck</span>
                 <ArrowRight className="w-4 h-4" />
               </>
             )}

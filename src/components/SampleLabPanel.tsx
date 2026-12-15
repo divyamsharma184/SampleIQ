@@ -175,7 +175,7 @@ export const SampleLabPanel: React.FC<SampleLabPanelProps> = ({ onPublishDeck })
       id,
       title: trackTitle.trim() || 'Custom Sample Flip',
       artist: 'Sample Lab Session',
-      album: 'Custom Cut Sheet',
+      album: 'Custom SampleIQ Deck',
       year: new Date().getFullYear().toString(),
       producer: 'You',
       bpm: targetBpm,
@@ -373,7 +373,7 @@ export const SampleLabPanel: React.FC<SampleLabPanelProps> = ({ onPublishDeck })
           <p className="mt-2 text-[15px] text-[#5C5850] max-w-2xl">
             Upload your own MP3 or WAV—or load a real classic soul, funk, or jazz recording—carve
             Cuts A, B, and C right off the real waveform, pitch or reverse the tape, and publish an
-            interactive Cut Sheet deck.
+            interactive SampleIQ deck.
           </p>
         </div>
 
@@ -801,7 +801,7 @@ export const SampleLabPanel: React.FC<SampleLabPanelProps> = ({ onPublishDeck })
             onClick={handlePublish}
             className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 bg-[#D92B4B] text-white text-sm font-semibold rounded-[3px] hover:bg-[#BE223F] disabled:opacity-40 transition-colors whitespace-nowrap"
           >
-            <span>Publish to Cut Sheet Deck</span>
+            <span>Publish to SampleIQ Deck</span>
             <ArrowRight className="w-4 h-4" />
           </button>
         </div>
